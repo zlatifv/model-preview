@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>Red Park - Model Preview</title>
+<style>
+  body{margin:0;background:#1a0505;font-family:system-ui,sans-serif;color:#fff;overflow:hidden}
+  #ui{position:fixed;top:0;left:0;right:0;z-index:10;padding:14px 18px;background:rgba(0,0,0,.5);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  #ui select,#ui button{background:#2a0a0a;color:#fff;border:1px solid #5a1a1a;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer}
+  #ui button:hover,#ui select:hover{background:#3a1010}
+  #ui button.active{background:#cc2222;border-color:#ff4444}
+  #label{position:fixed;bottom:14px;left:18px;z-index:10;font-size:13px;color:#ccc;background:rgba(0,0,0,.5);padding:8px 12px;border-radius:8px}
+  #status{position:fixed;bottom:14px;right:18px;z-index:10;font-size:12px;color:#999}
+  canvas{display:block}
+</style>
+</head>
+<body>
+<div id="ui">
+  <strong style="margin-right:8px">Red Park Model Preview</strong>
+  <select id="modelPicker"></select>
+  <span style="width:1px;height:20px;background:#5a1a1a;margin:0 4px"></span>
+  <span style="font-size:12px;color:#999">Animation:</span>
+  <span id="animButtons"></span>
+</div>
+<div id="label">Drag to orbit · Scroll to zoom</div>
+<div id="status">Loading Three.js…</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+var scene, camera, renderer, controls, clock, mixer, currentModel;
+var loader, currentActions = {}, activeAction = null;
+
+var MODELS = {
+  'Character (Mannequin)': {path:'models/characters/Mannequin_Medium.glb', scale:1, withAnims:true},
+  'Tree 1A': {path:'models/nature/Tree_1_A_Color1.gltf', scale:1.4},
+  'Tree 1B': {path:'models/nature/Tree_1_B_Color1.gltf', scale:1.4},
+  'Tree 1C': {path:'models/nature/Tree_1_C_Color1.gltf', scale:1.4},
+  'Tree 2A': {path:'models/nature/Tree_2_A_Color1.gltf', scale:1.4},
+  'Tree 2C': {path:'models/nature/Tree_2_C_Color1.gltf', scale:1.4},
+  'Tree 3A': {path:'models/nature/Tree_3_A_Color1.gltf', scale:1.4},
+  'Tree Bare 1A': {path:'models/nature/Tree_Bare_1_A_Color1.gltf', scale:1.4},
+  'Bush 1A': {path:'models/nature/Bush_1_A_Color1.gltf', scale:1.5},
+  'Bush 2B': {path:'models/nature/Bush_2_B_Color1.gltf', scale:1.5},
+  'Rock 1A': {path:'models/nature/Rock_1_A_Color1.gltf', scale:1.5},
+  'Rock 2C': {path:'models/nature/Rock_2_C_Color1.gltf', scale:1.5},
+  'Rock 3A': {path:'models/nature/Rock_3_A_Color1.gltf', scale:1.5},
+  'Grass 1A': {path:'models/nature/Grass_1_A_Color1.gltf', scale:2},
+  'Grass 2A': {path:'models/nature/Grass_2_A_Color1.gltf', scale:2}
+};
+
+var ANIM_FILES = [
+  'models/characters/Rig_Medium_MovementBasic.glb',
+  'models/characters/Rig_Medium_General.glb'
+];
+
+function init(){
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x1a0505);
+  scene.fog = new THREE.Fog(0x1a0505, 8, 30);
+
+  camera = new THREE.PerspectiveCamera(50, innerWidth/innerHeight, 0.1, 100);
+  camera.position.set(2.5, 2, 4);
+
+  renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.target.set(0, 1, 0);
+  controls.enableDamping = true;
+
+  var amb = new THREE.AmbientLight(0xffffff, 0.7);
+  scene.add(amb);
+  var dir = new THREE.DirectionalLight(0xffffff, 1.1);
+  dir.position.set(5, 10, 5);
+  dir.castShadow = true;
+  scene.add(dir);
+
+  var grid = new THREE.GridHelper(10, 20, 0x663333, 0x441818);
+  scene.add(grid);
+
+  loader = new THREE.GLTFLoader();
+  clock = new THREE.Clock();
+
+  var picker = document.getElementById('modelPicker');
+  Object.keys(MODELS).forEach(function(name){
+    var opt = document.createElement('option');
+    opt.value = name; opt.textContent = name;
+    picker.appendChild(opt);
+  });
+  picker.addEventListener('change', function(){ loadModel(picker.value); });
+  loadModel(picker.value);
+
+  animate();
+  window.addEventListener('resize', function(){
+    camera.aspect = innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+}
+
+function clearScene(){
+  if(currentModel){ scene.remove(currentModel); currentModel = null; }
+  mixer = null; currentActions = {}; activeAction = null;
+  document.getElementById('animButtons').innerHTML = '';
+}
+
+function loadModel(name){
+  clearScene();
+  var status = document.getElementById('status');
+  status.textContent = 'Loading ' + name + '…';
+  var def = MODELS[name];
+  loader.load(def.path, function(gltf){
+    currentModel = gltf.scene;
+    currentModel.scale.setScalar(def.scale || 1);
+    currentModel.traverse(function(n){ if(n.isMesh){ n.castShadow = true; n.receiveShadow = true; }});
+    scene.add(currentModel);
+    status.textContent = 'Loaded ' + name + ' \u2713';
+
+    if(def.withAnims){
+      mixer = new THREE.AnimationMixer(currentModel);
+      loadAnimClips();
+    }
+  }, function(xhr){
+    if(xhr.total) status.textContent = 'Loading ' + name + '… ' + Math.round(xhr.loaded/xhr.total*100) + '%';
+  }, function(err){
+    status.textContent = 'FAILED to load ' + name + ' - check console';
+    console.error(err);
+  });
+}
+
+function loadAnimClips(){
+  var remaining = ANIM_FILES.length;
+  ANIM_FILES.forEach(function(path){
+    loader.load(path, function(gltf){
+      gltf.animations.forEach(function(clip){
+        if(!currentActions[clip.name]){
+          currentActions[clip.name] = mixer.clipAction(clip);
+        }
+      });
+      remaining--;
+      if(remaining === 0) buildAnimButtons();
+    });
+  });
+}
+
+function buildAnimButtons(){
+  var container = document.getElementById('animButtons');
+  var names = Object.keys(currentActions).sort();
+  names.forEach(function(name){
+    var btn = document.createElement('button');
+    btn.textContent = name;
+    btn.onclick = function(){
+      var next = currentActions[name];
+      if(activeAction) activeAction.fadeOut(0.2);
+      next.reset().fadeIn(0.2).play();
+      activeAction = next;
+      Array.from(container.children).forEach(function(b){ b.classList.remove('active'); });
+      btn.classList.add('active');
+    };
+    container.appendChild(btn);
+  });
+  var idleBtn = Array.from(container.children).find(function(b){return b.textContent==='Idle_A';});
+  if(idleBtn) idleBtn.click();
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  var dt = clock.getDelta();
+  if(mixer) mixer.update(dt);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+init();
+</script>
+</body>
+</html>
